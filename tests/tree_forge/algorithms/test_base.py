@@ -3,7 +3,12 @@ from unittest.mock import patch
 import pytest
 
 from tree_forge.algorithms import minimax as minimax_module
-from tree_forge.algorithms._base import _Counters, _Node, _TreeSearch
+from tree_forge.algorithms._base import (
+	_Counters,
+	_Node,
+	_SearchInterrupted,
+	_TreeSearch,
+)
 from tree_forge.algorithms.minimax import Minimax
 from tree_forge.caching import TranspositionTable
 from tree_forge.core.models import (
@@ -28,8 +33,10 @@ class FixedSearch(_TreeSearch):
 
 		self.calls = []
 
-	def _search_root(self, state, root_depth, counters):
+	def _search_root(self, state, root_depth, context):
 		self.calls.append((state, root_depth))
+
+		counters = context.counters
 
 		counters.nodes = 5
 		counters.leaves = 3
@@ -248,3 +255,170 @@ class TestCounters:
 		assert [getattr(counters, name) for name in _Counters.__slots__] == (
 			[0] * len(_Counters.__slots__)
 		)
+
+
+class InterruptedSearch(FixedSearch):
+	"""Algorithm that reports some progress and is then stopped."""
+
+	def __init__(
+		self,
+		*arguments,
+		reason=SearchTerminationReason.NODE_LIMIT,
+		best_move=None,
+		best_score=None,
+		**keywords,
+	) -> None:
+		super().__init__(*arguments, **keywords)
+
+		self.reason = reason
+		self.progress = (best_move, best_score)
+
+	def _search_root(self, state, root_depth, context):
+		context.counters.nodes = 5
+		context.counters.max_ply = 2
+		context.best_move, context.best_score = self.progress
+
+		raise _SearchInterrupted(self.reason)
+
+
+class TestTreeSearchInterruption:
+	def test_the_best_move_so_far_is_returned_with_its_score(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = InterruptedSearch(
+			game,
+			best_move=TreeMove("b"),
+			best_score=2.0,
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("b")
+		assert result.score == 2.0
+
+	@pytest.mark.parametrize(
+		"reason",
+		[
+			SearchTerminationReason.TIME_LIMIT,
+			SearchTerminationReason.NODE_LIMIT,
+			SearchTerminationReason.CANCELLED,
+		],
+	)
+	def test_the_result_is_incomplete_and_names_the_reason(
+		self,
+		game: TreeGame,
+		reason: SearchTerminationReason,
+	) -> None:
+		search = InterruptedSearch(game, reason=reason)
+
+		result = search.search(game.initial_state())
+
+		assert result.completed is False
+		assert result.termination_reason is reason
+
+	def test_without_progress_the_first_legal_move_is_returned(
+		self,
+		game: TreeGame,
+	) -> None:
+		result = InterruptedSearch(game).search(game.initial_state())
+
+		assert result.best_move == TreeMove("a")
+		assert result.score is None
+
+	def test_without_progress_the_first_ranked_move_is_returned(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = InterruptedSearch(game, move_ordering=ReversingMoveOrdering())
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("b")
+		assert result.score is None
+
+	def test_a_position_without_moves_has_no_fallback_move(self) -> None:
+		game = TreeGame({}, {})
+
+		result = InterruptedSearch(game).search(game.initial_state())
+
+		assert result.best_move is None
+		assert result.score is None
+
+	def test_the_statistics_come_from_the_counters(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = InterruptedSearch(game, limits=SearchLimits(max_depth=3))
+
+		statistics = search.search(game.initial_state()).statistics
+
+		assert statistics.nodes_visited == 5
+		assert statistics.max_ply_reached == 2
+		assert statistics.completed_depth is None
+
+	def test_the_state_is_left_alone(self, game: TreeGame) -> None:
+		state = game.initial_state()
+
+		InterruptedSearch(game).search(state)
+
+		assert state == game.initial_state()
+
+
+class CheckingSearch(FixedSearch):
+	"""Algorithm that asks the budget once and then finishes."""
+
+	def _search_root(self, state, root_depth, context):
+		context.budget.check(context.counters.nodes)
+
+		return super()._search_root(state, root_depth, context)
+
+
+class TestTreeSearchClock:
+	def test_the_default_clock_is_the_system_clock(
+		self,
+		game: TreeGame,
+	) -> None:
+		assert FixedSearch(game).clock is None
+
+	def test_the_clock_measures_the_elapsed_time(
+		self,
+		game: TreeGame,
+	) -> None:
+		times = iter([10.0, 13.0])
+		search = FixedSearch(game, clock=lambda: next(times))
+
+		result = search.search(game.initial_state())
+
+		assert result.statistics.elapsed_time_seconds == 3.0
+
+	def test_the_clock_measures_the_time_limit(self, game: TreeGame) -> None:
+		# The search starts at 10, so the deadline is 15. The budget
+		# check reads 16.
+		times = iter([10.0, 16.0, 17.0])
+		search = CheckingSearch(
+			game,
+			limits=SearchLimits(max_depth=2, time_limit_seconds=5.0),
+			clock=lambda: next(times),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.termination_reason is SearchTerminationReason.TIME_LIMIT
+		assert result.statistics.elapsed_time_seconds == 7.0
+
+	def test_a_time_limit_that_is_not_reached_lets_the_search_finish(
+		self,
+		game: TreeGame,
+	) -> None:
+		times = iter([10.0, 11.0, 12.0])
+		search = CheckingSearch(
+			game,
+			limits=SearchLimits(max_depth=2, time_limit_seconds=5.0),
+			clock=lambda: next(times),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.completed is True
+		assert result.statistics.elapsed_time_seconds == 2.0

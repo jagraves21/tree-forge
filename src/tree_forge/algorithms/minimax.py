@@ -6,8 +6,8 @@ from typing import TypeVar
 
 from ..caching import TranspositionEntry
 from ._base import (
-	_Counters,
 	_Node,
+	_SearchContext,
 	_TreeSearch,
 	negated,
 )
@@ -61,9 +61,13 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 		self,
 		state: StateT,
 		root_depth: int | None,
-		counters: _Counters,
+		context: _SearchContext,
 	) -> _Node:
 		"""Search the root position to the given depth."""
+		counters = context.counters
+		budget = context.budget
+		limited = budget.limited
+
 		table = self.transposition_table
 		canonicalizer = self.canonicalizer
 		tracking = table is not None and table.dependency_tracking
@@ -213,6 +217,10 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 			bound. It is solved if it is proven independently of the
 			depth limit.
 			"""
+			# A limit stops the search before another position is visited.
+			if limited:
+				budget.check(counters.nodes)
+
 			counters.nodes += 1
 			counters.max_ply = max(counters.max_ply, ply)
 
@@ -376,6 +384,12 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 					best_move = move
 					best_score = score
 					best_rank = rank
+
+				# Completed root moves are reported, so that an interrupted
+				# search can still return the best of them.
+				if ply == 0:
+					context.best_move = best_move
+					context.best_score = best_score
 
 				if maximizing:
 					if self.alpha_beta:

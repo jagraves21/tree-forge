@@ -72,6 +72,13 @@ class SearchLimits:
 
 	At least one limit should be configured to prevent an
 	unbounded search.
+
+	node_limit is the most positions a search may visit. It is exact:
+	a search never visits more. time_limit_seconds and
+	cancellation_event are noticed when the next position is about to
+	be visited, so a search can overshoot them by the work of one
+	position. A search that reaches one of them stops and returns an
+	incomplete result (see SearchResult).
 	"""
 
 	max_depth: int | None = 4
@@ -145,7 +152,8 @@ class SearchStatistics:
 	searches that use the same table.
 
 	completed_depth is the depth of a completed fixed-depth search
-	and is None when the search had no depth limit.
+	and is None when the search had no depth limit or was
+	interrupted.
 	iterations_completed counts iterative-deepening passes and is
 	None for algorithms that do not iterate. max_ply_reached is the
 	deepest ply visited, even if the search was interrupted.
@@ -292,6 +300,10 @@ class SearchResult(Generic[MoveT]):
 
 	If a search is interrupted, best_move and score should represent
 	the last successfully completed search iteration, when available.
+	Without a completed iteration they are the best root move found so
+	far and its score. If no root move has been searched completely,
+	best_move is the first legal move in the order the move ordering
+	prefers, and score is None.
 
 	score is None when the algorithm does not evaluate positions.
 	"""
