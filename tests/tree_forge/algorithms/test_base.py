@@ -1,3 +1,4 @@
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -6,6 +7,8 @@ from tree_forge.algorithms import minimax as minimax_module
 from tree_forge.algorithms._base import (
 	_Counters,
 	_Node,
+	_SearchBudget,
+	_SearchContext,
 	_SearchInterrupted,
 	_TreeSearch,
 )
@@ -422,3 +425,391 @@ class TestTreeSearchClock:
 
 		assert result.completed is True
 		assert result.statistics.elapsed_time_seconds == 2.0
+
+
+class ScriptedSearch(FixedSearch):
+	"""Algorithm whose iterations follow a script.
+
+	Iteration d returns the move "m<d>" with the score d, costs d nodes
+	and records the depth and the preferred root move it was given. It
+	reports the root as solved at solved_at and is interrupted at
+	interrupt_at, after reporting progress, if given.
+	"""
+
+	def __init__(
+		self,
+		*arguments,
+		solved_at=None,
+		interrupt_at=None,
+		progress=(None, None, None),
+		reason=SearchTerminationReason.NODE_LIMIT,
+		check_budget=False,
+		**keywords,
+	) -> None:
+		super().__init__(*arguments, **keywords)
+
+		self.solved_at = solved_at
+		self.interrupt_at = interrupt_at
+		self.progress = progress
+		self.reason = reason
+		self.check_budget = check_budget
+		self.depths = []
+		self.preferred = []
+
+	def _search_root(self, state, root_depth, context):
+		self.depths.append(root_depth)
+		self.preferred.append(context.preferred_root_move)
+
+		if self.check_budget:
+			context.budget.check(context.counters.nodes)
+
+		context.counters.nodes += root_depth
+
+		if root_depth == self.interrupt_at:
+			first, best, score = self.progress
+
+			context.first_root_move = first
+			context.best_move = best
+			context.best_score = score
+
+			raise _SearchInterrupted(self.reason)
+
+		return _Node(
+			float(root_depth),
+			root_depth == self.solved_at,
+			TreeMove(f"m{root_depth}"),
+		)
+
+
+def deepening(game, max_depth=3, **keywords):
+	limits = keywords.pop("limits", SearchLimits(max_depth=max_depth))
+
+	return ScriptedSearch(
+		game,
+		limits=limits,
+		iterative_deepening=True,
+		**keywords,
+	)
+
+
+class TestSearchContext:
+	def test_a_new_iteration_forgets_the_progress_of_the_last(self) -> None:
+		context = _SearchContext(
+			_Counters(),
+			_SearchBudget(SearchLimits(), lambda: 0.0, 0.0),
+		)
+		context.best_move = TreeMove("a")
+		context.best_score = 1.0
+		context.first_root_move = TreeMove("b")
+		context.preferred_root_move = TreeMove("c")
+
+		context.begin_iteration(TreeMove("d"))
+
+		assert context.best_move is None
+		assert context.best_score is None
+		assert context.first_root_move is None
+		assert context.preferred_root_move == TreeMove("d")
+
+	def test_the_counters_and_budget_survive_a_new_iteration(self) -> None:
+		counters = _Counters()
+		budget = _SearchBudget(SearchLimits(), lambda: 0.0, 0.0)
+		context = _SearchContext(counters, budget)
+
+		context.begin_iteration(None)
+
+		assert context.counters is counters
+		assert context.budget is budget
+
+
+class TestIterativeDeepeningConfiguration:
+	def test_it_is_off_by_default(self, game: TreeGame) -> None:
+		assert FixedSearch(game).iterative_deepening is False
+
+	def test_a_search_without_it_does_not_iterate(self, game: TreeGame) -> None:
+		search = ScriptedSearch(game, limits=SearchLimits(max_depth=3))
+
+		result = search.search(game.initial_state())
+
+		assert search.depths == [3]
+		assert search.preferred == [None]
+		assert result.statistics.iterations_completed is None
+
+	def test_a_depth_limit_is_enough(self, game: TreeGame) -> None:
+		deepening(game, max_depth=3)
+
+	@pytest.mark.parametrize(
+		"limits",
+		[
+			{"time_limit_seconds": 1.0},
+			{"node_limit": 100},
+			{"cancellation_event": Event()},
+		],
+	)
+	def test_another_limit_replaces_the_depth_limit(
+		self,
+		game: TreeGame,
+		limits,
+	) -> None:
+		deepening(game, limits=SearchLimits(max_depth=None, **limits))
+
+	def test_without_any_limit_it_would_never_stop(
+		self,
+		game: TreeGame,
+	) -> None:
+		with pytest.raises(ValueError, match="Iterative deepening"):
+			deepening(game, limits=SearchLimits(max_depth=None))
+
+	def test_a_search_without_it_needs_no_limit(self, game: TreeGame) -> None:
+		FixedSearch(game, limits=SearchLimits(max_depth=None))
+
+	def test_the_limits_are_checked_again_when_searching(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(game, max_depth=3)
+
+		search.limits = SearchLimits(max_depth=None)
+
+		with pytest.raises(ValueError, match="Iterative deepening"):
+			search.search(game.initial_state())
+
+
+class TestIterativeDeepeningDriver:
+	def test_the_depths_grow_to_the_depth_limit(self, game: TreeGame) -> None:
+		search = deepening(game, max_depth=3)
+
+		search.search(game.initial_state())
+
+		assert search.depths == [1, 2, 3]
+
+	def test_the_last_iteration_is_the_result(self, game: TreeGame) -> None:
+		result = deepening(game, max_depth=3).search(game.initial_state())
+
+		assert result.best_move == TreeMove("m3")
+		assert result.score == 3.0
+		assert result.completed is True
+		assert result.termination_reason is SearchTerminationReason.COMPLETED
+
+	def test_each_iteration_is_told_the_previous_best_move(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(game, max_depth=3)
+
+		search.search(game.initial_state())
+
+		assert search.preferred == [None, TreeMove("m1"), TreeMove("m2")]
+
+	def test_the_statistics_cover_all_iterations(self, game: TreeGame) -> None:
+		statistics = deepening(game, max_depth=3).search(
+			game.initial_state()
+		).statistics
+
+		# The iterations cost 1, 2 and 3 nodes.
+		assert statistics.nodes_visited == 6
+		assert statistics.iterations_completed == 3
+		assert statistics.completed_depth == 3
+
+	def test_a_depth_limit_of_one_runs_a_single_iteration(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(game, max_depth=1)
+
+		result = search.search(game.initial_state())
+
+		assert search.depths == [1]
+		assert result.statistics.iterations_completed == 1
+
+	def test_a_solved_root_ends_the_search_early(self, game: TreeGame) -> None:
+		search = deepening(game, max_depth=5, solved_at=2)
+
+		result = search.search(game.initial_state())
+
+		assert search.depths == [1, 2]
+		assert result.best_move == TreeMove("m2")
+		assert result.completed is True
+		assert result.statistics.iterations_completed == 2
+		assert result.statistics.completed_depth == 2
+
+	def test_a_solved_root_ends_a_search_without_a_depth_limit(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(
+			game,
+			limits=SearchLimits(max_depth=None, node_limit=1000),
+			solved_at=4,
+		)
+
+		result = search.search(game.initial_state())
+
+		assert search.depths == [1, 2, 3, 4]
+		assert result.completed is True
+
+	def test_the_limits_apply_to_all_iterations_together(
+		self,
+		game: TreeGame,
+	) -> None:
+		# The iterations start after 0, 1, 3 and 6 nodes. The limit is
+		# reached when the fourth one asks to start.
+		search = deepening(
+			game,
+			limits=SearchLimits(max_depth=None, node_limit=5),
+			check_budget=True,
+		)
+
+		result = search.search(game.initial_state())
+
+		assert search.depths == [1, 2, 3, 4]
+		assert result.termination_reason is SearchTerminationReason.NODE_LIMIT
+
+
+class TestIterativeDeepeningInterruption:
+	def test_the_last_completed_iteration_is_returned(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(game, max_depth=5, interrupt_at=3)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("m2")
+		assert result.score == 2.0
+		assert result.completed is False
+		assert result.termination_reason is SearchTerminationReason.NODE_LIMIT
+
+	def test_the_statistics_describe_the_completed_iterations(
+		self,
+		game: TreeGame,
+	) -> None:
+		statistics = deepening(game, max_depth=5, interrupt_at=3).search(
+			game.initial_state()
+		).statistics
+
+		assert statistics.iterations_completed == 2
+		assert statistics.completed_depth == 2
+		assert statistics.nodes_visited == 6
+
+	def test_the_reason_is_passed_on(self, game: TreeGame) -> None:
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=2,
+			reason=SearchTerminationReason.CANCELLED,
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.termination_reason is SearchTerminationReason.CANCELLED
+
+	def test_a_better_move_found_after_the_previous_best_is_used(
+		self,
+		game: TreeGame,
+	) -> None:
+		# "m2" was best at depth 2 and is searched first at depth 3.
+		# Then "other" beats it, so "other" is the better move.
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=3,
+			progress=(TreeMove("m2"), TreeMove("other"), 7.5),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("other")
+		assert result.score == 7.5
+		assert result.completed is False
+		assert result.statistics.completed_depth == 2
+		assert result.statistics.iterations_completed == 2
+
+	def test_the_previous_best_staying_best_changes_nothing(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=3,
+			progress=(TreeMove("m2"), TreeMove("m2"), 7.5),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("m2")
+		assert result.score == 2.0
+
+	def test_a_move_that_was_not_compared_with_the_previous_best_is_ignored(
+		self,
+		game: TreeGame,
+	) -> None:
+		# The previous best was not the first move searched, so "other"
+		# was never compared with it.
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=3,
+			progress=(TreeMove("first"), TreeMove("other"), 7.5),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("m2")
+		assert result.score == 2.0
+
+	def test_no_progress_in_the_unfinished_iteration_changes_nothing(
+		self,
+		game: TreeGame,
+	) -> None:
+		result = deepening(game, max_depth=5, interrupt_at=3).search(
+			game.initial_state()
+		)
+
+		assert result.best_move == TreeMove("m2")
+
+	def test_an_interrupted_first_iteration_reports_its_progress(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=1,
+			progress=(TreeMove("a"), TreeMove("a"), 0.5),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("a")
+		assert result.score == 0.5
+		assert result.statistics.iterations_completed == 0
+		assert result.statistics.completed_depth is None
+
+	def test_an_interrupted_first_iteration_falls_back_to_the_first_move(
+		self,
+		game: TreeGame,
+	) -> None:
+		result = deepening(game, max_depth=5, interrupt_at=1).search(
+			game.initial_state()
+		)
+
+		assert result.best_move == TreeMove("a")
+		assert result.score is None
+		assert result.statistics.iterations_completed == 0
+
+	def test_the_fallback_follows_the_move_ordering(
+		self,
+		game: TreeGame,
+	) -> None:
+		search = deepening(
+			game,
+			max_depth=5,
+			interrupt_at=1,
+			move_ordering=ReversingMoveOrdering(),
+		)
+
+		result = search.search(game.initial_state())
+
+		assert result.best_move == TreeMove("b")
+		assert result.score is None
