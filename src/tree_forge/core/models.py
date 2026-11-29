@@ -151,11 +151,13 @@ class SearchStatistics:
 	when the search returned, including entries stored by earlier
 	searches that use the same table.
 
-	completed_depth is the depth of a completed fixed-depth search
-	and is None when the search had no depth limit or was
-	interrupted.
-	iterations_completed counts iterative-deepening passes and is
-	None for algorithms that do not iterate. max_ply_reached is the
+	completed_depth is the depth of a completed fixed-depth search.
+	For iterative deepening it is the depth of the last completed
+	iteration, which is None when the search was interrupted before
+	the first one finished. It is also None for a search without a
+	depth limit and for an interrupted fixed-depth search.
+	iterations_completed counts iterative-deepening iterations and is
+	None for searches that do not iterate. max_ply_reached is the
 	deepest ply visited, even if the search was interrupted.
 
 	Use merge() to aggregate the statistics of several searches.

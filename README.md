@@ -52,6 +52,39 @@ The elapsed time and the time limit are measured with `time.perf_counter`.
 Pass `clock=` to a search to use another clock, for example to test time
 limits without waiting.
 
+## Iterative Deepening
+
+With `iterative_deepening=True` a search first looks one move ahead, then two,
+and so on up to the depth limit:
+
+```python
+search = Minimax(
+	game,
+	limits=SearchLimits(max_depth=None, time_limit_seconds=1.0),
+	alpha_beta=True,
+	canonicalizer=canonicalizer,
+	iterative_deepening=True,
+)
+```
+
+Every iteration searches the best move of the previous one first, which makes
+alpha-beta pruning more effective, and all iterations share one transposition
+table and one set of limits. A search that a limit stops returns the best move
+of its last completed iteration, so a time or node limit always yields the
+deepest answer that was finished. The statistics report that iteration in
+`completed_depth` and the number of finished iterations in
+`iterations_completed`.
+
+If a stopped search had already searched the previous best move first and then
+found a move that beats it at the greater depth, that move is returned
+instead.
+
+The search ends early when the root is solved, that is, when its score no
+longer depends on the depth. Alpha-beta cutoffs below the root prevent a root
+from being marked as solved, so alpha-beta searches usually run to the depth
+limit. Without a depth limit, iterative deepening goes on until a limit stops
+it, so it needs at least one other limit.
+
 ## Outcomes and Evaluation
 
 A `Game` reports whether a position is terminal and, if so, its `Outcome`

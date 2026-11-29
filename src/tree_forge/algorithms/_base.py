@@ -147,19 +147,44 @@ class _SearchContext:
 	"""Everything an algorithm shares with the base class during a search.
 
 	counters and budget are used by the algorithm to count the positions
-	it visits and to stop when a limit is reached. The algorithm also
-	reports the best root move it has found so far in best_move and
-	best_score, so that an interrupted search can still return it. Both
-	stay None until the first root move has been searched completely.
+	it visits and to stop when a limit is reached. Both are shared by
+	all the iterations of an iterative deepening search, so the limits
+	apply to the search as a whole.
+
+	The algorithm reports its progress at the root so that an
+	interrupted search can still return it. best_move and best_score
+	are the best root move found so far and its score. first_root_move
+	is the first root move that was searched completely. They stay None
+	until the first root move has been searched completely.
+
+	preferred_root_move is set by the base class before an iteration. It
+	is the best move of the previous iteration, which the algorithm
+	searches first at the root.
 	"""
 
-	__slots__ = ("counters", "budget", "best_move", "best_score")
+	__slots__ = (
+		"counters",
+		"budget",
+		"best_move",
+		"best_score",
+		"first_root_move",
+		"preferred_root_move",
+	)
 
 	def __init__(self, counters: _Counters, budget: _SearchBudget) -> None:
 		self.counters = counters
 		self.budget = budget
 		self.best_move: object | None = None
 		self.best_score: float | None = None
+		self.first_root_move: object | None = None
+		self.preferred_root_move: object | None = None
+
+	def begin_iteration(self, preferred_root_move: object | None) -> None:
+		"""Forget the progress of the previous iteration."""
+		self.best_move = None
+		self.best_score = None
+		self.first_root_move = None
+		self.preferred_root_move = preferred_root_move
 
 
 class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
@@ -185,6 +210,20 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 	The clock measures the elapsed time and the time limit. It defaults
 	to time.perf_counter and can be replaced, for example to test time
 	limits without waiting.
+
+	With iterative_deepening the root is searched to depth 1, then to
+	depth 2, and so on up to the depth limit. All iterations share the
+	counters, the limits and the transposition table, and each one
+	searches the previous iteration's best move first. The search stops
+	early when the root is solved, that is, when its score no longer
+	depends on the depth. Without a depth limit, iterative deepening
+	runs until a limit stops it, so it requires another limit.
+
+	An iterative deepening search that a limit stops returns the best
+	move of its last completed iteration. The unfinished iteration is
+	only used when it has already searched the previous best move
+	first and then found a better one: that move has beaten the
+	previous best at the greater depth.
 	"""
 
 	def __init__(
@@ -197,6 +236,7 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 		transposition_table: TranspositionTable[MoveT] | None = None,
 		move_ordering: MoveOrdering[StateT, MoveT, PlayerT] | None = None,
 		clock: Callable[[], float] | None = None,
+		iterative_deepening: bool = False,
 	) -> None:
 		if transposition_table is not None and canonicalizer is None:
 			raise ValueError(
@@ -220,9 +260,14 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 
 		self.move_ordering = move_ordering
 		self.clock = clock
+		self.iterative_deepening = iterative_deepening
+
+		self._validate_limits()
 
 	def search(self, state: StateT) -> SearchResult[MoveT]:
 		"""Find the best move for the current player."""
+		self._validate_limits()
+
 		clock = self.clock if self.clock is not None else perf_counter
 		start_time = clock()
 
@@ -230,6 +275,9 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 			_Counters(),
 			_SearchBudget(self.limits, clock, start_time),
 		)
+
+		if self.iterative_deepening:
+			return self._search_deepening(state, context, start_time, clock)
 
 		root_depth = self.limits.max_depth
 
@@ -252,6 +300,82 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 				root_depth,
 				start_time,
 				clock,
+			),
+			termination_reason=SearchTerminationReason.COMPLETED,
+		)
+
+	def _validate_limits(self) -> None:
+		"""Reject iterative deepening that nothing would ever stop."""
+		limits = self.limits
+
+		if (
+			self.iterative_deepening
+			and limits.max_depth is None
+			and limits.time_limit_seconds is None
+			and limits.node_limit is None
+			and limits.cancellation_event is None
+		):
+			raise ValueError(
+				"Iterative deepening without a depth limit needs another "
+				"limit, otherwise it never stops"
+			)
+
+	def _search_deepening(
+		self,
+		state: StateT,
+		context: _SearchContext,
+		start_time: float,
+		clock: Callable[[], float],
+	) -> SearchResult[MoveT]:
+		"""Search to depth 1, 2, 3, and so on, and keep the last result."""
+		max_depth = self.limits.max_depth
+
+		last_completed: _Node | None = None
+		completed_depth: int | None = None
+		iterations = 0
+		depth = 1
+
+		try:
+			while True:
+				context.begin_iteration(
+					last_completed.best_move
+					if last_completed is not None
+					else None
+				)
+
+				last_completed = self._search_root(state, depth, context)
+				completed_depth = depth
+				iterations += 1
+
+				# A solved root does not depend on the depth any more.
+				if last_completed.solved:
+					break
+
+				if max_depth is not None and depth >= max_depth:
+					break
+
+				depth += 1
+		except _SearchInterrupted as interruption:
+			return self._interrupted_result(
+				state,
+				context,
+				interruption.reason,
+				start_time,
+				clock,
+				last_completed=last_completed,
+				completed_depth=completed_depth,
+				iterations_completed=iterations,
+			)
+
+		return SearchResult(
+			best_move=last_completed.best_move,
+			score=last_completed.score,
+			statistics=self._statistics(
+				context.counters,
+				completed_depth,
+				start_time,
+				clock,
+				iterations,
 			),
 			termination_reason=SearchTerminationReason.COMPLETED,
 		)
@@ -281,18 +405,39 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 		reason: SearchTerminationReason,
 		start_time: float,
 		clock: Callable[[], float],
+		last_completed: _Node | None = None,
+		completed_depth: int | None = None,
+		iterations_completed: int | None = None,
 	) -> SearchResult[MoveT]:
 		"""Build the result of a search that a limit stopped early.
 
-		The best root move found so far is returned with its score.
-		Without one, the first move of the move ordering is returned
-		with no score, so that a position with legal moves always gets a
-		move.
+		An iterative deepening search that completed an iteration
+		returns that iteration's best move and score, unless the
+		unfinished iteration has already found a better move than the
+		previous best (see _TreeSearch). Otherwise the best root move
+		found so far is returned with its score. Without one, the first
+		move of the move ordering is returned with no score, so that a
+		position with legal moves always gets a move.
 		"""
 		best_move = context.best_move
 		score = context.best_score
 
-		if best_move is None:
+		if last_completed is not None:
+			preferred = context.preferred_root_move
+
+			# The previous best move was searched first, and something
+			# better has been found since.
+			found_better = (
+				best_move is not None
+				and preferred is not None
+				and context.first_root_move == preferred
+				and best_move != preferred
+			)
+
+			if not found_better:
+				best_move = last_completed.best_move
+				score = last_completed.score
+		elif best_move is None:
 			moves = self.game.legal_moves(state)
 
 			best_move = (
@@ -311,9 +456,10 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 			score=score,
 			statistics=self._statistics(
 				context.counters,
-				None,
+				completed_depth,
 				start_time,
 				clock,
+				iterations_completed,
 			),
 			completed=False,
 			termination_reason=reason,
@@ -325,6 +471,7 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 		completed_depth: int | None,
 		start_time: float,
 		clock: Callable[[], float],
+		iterations_completed: int | None = None,
 	) -> SearchStatistics:
 		"""Convert the counters of a search into its statistics.
 
@@ -355,7 +502,7 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 			transposition_table_size=(
 				len(table) if table is not None else None
 			),
-			iterations_completed=None,
+			iterations_completed=iterations_completed,
 			elapsed_time_seconds=clock() - start_time,
 			completed_depth=completed_depth,
 			max_ply_reached=counters.max_ply,

@@ -320,6 +320,16 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 			if cached_move in moves:
 				ranked.insert(0, ranked.pop(moves.index(cached_move)))
 
+			# At the root, the best move of the previous iteration goes
+			# first. This only changes the order of the search: the ranks
+			# still decide between equally good moves.
+			if ply == 0 and context.preferred_root_move is not None:
+				for index, (_, move) in enumerate(ranked):
+					if move == context.preferred_root_move:
+						ranked.insert(0, ranked.pop(index))
+
+						break
+
 			best_score = -inf if maximizing else inf
 			best_move = None
 			all_children_solved = True
@@ -388,6 +398,9 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 				# Completed root moves are reported, so that an interrupted
 				# search can still return the best of them.
 				if ply == 0:
+					if context.first_root_move is None:
+						context.first_root_move = move
+
 					context.best_move = best_move
 					context.best_score = best_score
 
