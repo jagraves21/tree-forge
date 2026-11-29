@@ -20,6 +20,38 @@ Planned capabilities include:
 - Search limits and cancellation.
 - Search statistics.
 
+## Search Limits
+
+`SearchLimits` bounds a search by depth, number of positions, time or an
+external cancellation:
+
+```python
+limits = SearchLimits(
+	max_depth=8,
+	node_limit=100_000,
+	time_limit_seconds=2.0,
+	cancellation_event=stop,  # a threading.Event
+)
+```
+
+The node limit is exact: a search never visits more positions than it
+allows. The time limit and the cancellation event are checked before each
+position is visited, so a search can overshoot them by the work of a single
+position. When several limits are reached at once, cancellation wins over the
+node limit, and the node limit wins over the time limit.
+
+A search that a limit stops returns an incomplete result with
+`completed == False` and the limit as its `termination_reason`. Its
+`best_move` and `score` are the best root move that was searched completely
+and its score. If no root move was finished, `best_move` is the first move
+of the move ordering and `score` is `None`, so a position with legal moves
+always gets a move. Interrupted searches leave the game state and the
+transposition table consistent, so a table can be reused afterwards.
+
+The elapsed time and the time limit are measured with `time.perf_counter`.
+Pass `clock=` to a search to use another clock, for example to test time
+limits without waiting.
+
 ## Outcomes and Evaluation
 
 A `Game` reports whether a position is terminal and, if so, its `Outcome`
