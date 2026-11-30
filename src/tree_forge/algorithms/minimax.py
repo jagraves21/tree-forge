@@ -11,6 +11,7 @@ from ._base import (
 	_TreeSearch,
 	negated,
 )
+from ._table import _TableWriter
 
 
 StateT = TypeVar("StateT")
@@ -72,6 +73,8 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 		canonicalizer = self.canonicalizer
 		tracking = table is not None and table.dependency_tracking
 
+		writer = _TableWriter(table, counters)
+
 		root_player = self.game.current_player(state)
 
 		def evaluate_position(
@@ -110,11 +113,6 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 				None if entry.lower is None else negated(entry.lower),
 			)
 
-		def record(outcome) -> None:
-			"""Count the stale and recomputed entries reported by the table."""
-			counters.invalidations += outcome.invalidated or 0
-			counters.refreshes += outcome.refreshed or 0
-
 		def store_entry(
 			position,
 			depth: int | None,
@@ -128,9 +126,6 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 
 			Returns whether the table changed.
 			"""
-			if table is None or position is None:
-				return False
-
 			# Store scores from the perspective of the player
 			# whose turn it is at this position.
 			if not maximizing:
@@ -139,27 +134,14 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 					None if lower is None else negated(lower),
 				)
 
-			outcome = table.store(
-				TranspositionEntry(
-					key=position.key,
-					depth=depth,
-					lower=lower,
-					upper=upper,
-					best_move=(
-						position.to_canonical_move(best_move)
-						if best_move is not None
-						else None
-					),
-					solved=solved,
-				)
+			return writer.store(
+				position,
+				depth,
+				lower,
+				upper,
+				best_move,
+				solved,
 			)
-
-			if outcome.stored:
-				counters.stores += 1
-
-			record(outcome)
-
-			return outcome.stored
 
 		def finish_leaf(
 			position,
@@ -169,21 +151,12 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 			solved: bool,
 		) -> None:
 			"""Record a position that is not expanded."""
-			stored = store_entry(
+			writer.finish_leaf(
 				position,
 				depth,
-				score,
-				score,
-				None,
-				maximizing,
+				score if maximizing else negated(score),
 				solved,
 			)
-
-			# The position may have been expanded by an earlier search. Its
-			# dependencies only go away if this entry replaced that result;
-			# a deeper result that was kept still depends on its children.
-			if stored and table is not None and position is not None:
-				record(table.replace_dependencies(position.key, {}))
 
 		def continuation(maximizing: bool):
 			"""Describe the current position as a continuation of its parent.
@@ -297,7 +270,7 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 
 				return _Node(score, False, None)
 
-			moves = self._order_moves(
+			moves, pruned = self._select_moves(
 				state,
 				self.game.legal_moves(state),
 				player,
@@ -332,7 +305,9 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 
 			best_score = -inf if maximizing else inf
 			best_move = None
-			all_children_solved = True
+			# Moves that the beam dropped were not searched, so the
+			# result cannot be proven.
+			all_children_solved = not pruned
 			cutoff_occurred = False
 			continuations: dict[Hashable, int] = {}
 			searched = 0
@@ -471,8 +446,7 @@ class Minimax(_TreeSearch[StateT, MoveT, PlayerT, UndoT]):
 			# result for this position was kept instead, its dependencies
 			# stay as they are.
 			if stored and tracking and position is not None:
-				assert table is not None
-				record(table.replace_dependencies(position.key, continuations))
+				writer.replace_dependencies(position, continuations)
 
 			return _Node(best_score, solved, best_move)
 
