@@ -17,6 +17,7 @@ from .core import (
 from .algorithms import (
 	RandomSearch,
 	Minimax,
+	Negamax,
 )
 
 from .caching import (
@@ -44,6 +45,7 @@ __all__ = [
 	
 	"RandomSearch",
 	"Minimax",
+	"Negamax",
 	
 	"SearchDependencyTracker",
 	"StoreOutcome",

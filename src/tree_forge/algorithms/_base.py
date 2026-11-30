@@ -219,6 +219,18 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 	depends on the depth. Without a depth limit, iterative deepening
 	runs until a limit stops it, so it requires another limit.
 
+	With beam_width, a position only searches the beam_width moves that
+	the move ordering ranks first, and never looks at the others. The
+	search is faster, but its scores are no longer exact: a move that
+	the ordering ranks low is never considered, however good it is. The
+	quality of the result is the quality of the move ordering, and
+	without one the beam keeps the first legal moves. A position whose
+	moves were dropped is never solved, so a search with a beam is only
+	reported as solved where nothing was dropped. Equal root moves are
+	still decided by their rank in the move ordering. A beam cannot be
+	combined with a transposition table, because the table assumes that
+	the scores it stores are exact.
+
 	An iterative deepening search that a limit stops returns the best
 	move of its last completed iteration. The unfinished iteration is
 	only used when it has already searched the previous best move
@@ -237,7 +249,23 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 		move_ordering: MoveOrdering[StateT, MoveT, PlayerT] | None = None,
 		clock: Callable[[], float] | None = None,
 		iterative_deepening: bool = False,
+		beam_width: int | None = None,
 	) -> None:
+		if beam_width is not None:
+			if (
+				isinstance(beam_width, bool)
+				or not isinstance(beam_width, int)
+				or beam_width < 1
+			):
+				raise ValueError("beam_width must be a positive integer")
+
+			if canonicalizer is not None or transposition_table is not None:
+				raise ValueError(
+					"Beam search cannot be combined with a transposition "
+					"table or a canonicalizer, because its scores are not "
+					"exact"
+				)
+
 		if transposition_table is not None and canonicalizer is None:
 			raise ValueError(
 				"A canonicalizer is required when using a transposition table"
@@ -261,6 +289,7 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 		self.move_ordering = move_ordering
 		self.clock = clock
 		self.iterative_deepening = iterative_deepening
+		self.beam_width = beam_width
 
 		self._validate_limits()
 
@@ -507,6 +536,25 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 			completed_depth=completed_depth,
 			max_ply_reached=counters.max_ply,
 		)
+
+	def _select_moves(
+		self,
+		state: StateT,
+		moves: Sequence[MoveT],
+		player: PlayerT,
+	) -> tuple[list[MoveT], bool]:
+		"""Order the legal moves and keep the ones that the beam allows.
+
+		Returns the moves to search, in the order they are ranked, and
+		whether any legal move was dropped. The moves that are kept
+		keep the rank they have in the whole ordering.
+		"""
+		ordered = self._order_moves(state, moves, player)
+
+		if self.beam_width is None or len(ordered) <= self.beam_width:
+			return ordered, False
+
+		return ordered[: self.beam_width], True
 
 	def _order_moves(
 		self,

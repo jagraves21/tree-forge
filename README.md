@@ -20,6 +20,22 @@ Planned capabilities include:
 - Search limits and cancellation.
 - Search statistics.
 
+## Minimax and Negamax
+
+`Minimax` and `Negamax` are two formulations of the same search. They take the
+same arguments, find the same moves and scores, visit the same positions in the
+same order and leave the same entries in the transposition table, with or
+without alpha-beta pruning, limits, iterative deepening and caching.
+
+They differ in how they keep score. `Minimax` values every position from the
+root player's perspective and maximizes or minimizes depending on whose turn it
+is. `Negamax` values every position from the perspective of the player to move
+and negates a child's score on the way up. As a consequence, `Minimax` asks the
+evaluator for the value of a position for the root player, and `Negamax` asks
+for its value for the player to move there. Evaluators have to be zero-sum, so
+both searches see the same values. Both support games in which the same player
+moves twice in a row.
+
 ## Search Limits
 
 `SearchLimits` bounds a search by depth, number of positions, time or an
@@ -85,6 +101,37 @@ from being marked as solved, so alpha-beta searches usually run to the depth
 limit. Without a depth limit, iterative deepening goes on until a limit stops
 it, so it needs at least one other limit.
 
+## Beam Search
+
+With `beam_width`, `Minimax` and `Negamax` only search the `beam_width` moves
+that the move ordering ranks first at every position, and never look at the
+others:
+
+```python
+search = Negamax(
+	game,
+	limits=SearchLimits(max_depth=8),
+	alpha_beta=True,
+	move_ordering=ordering,
+	beam_width=4,
+)
+```
+
+This can make a search many times faster, but its scores are no longer exact:
+a move that the ordering ranks low is never considered, however good it is.
+The quality of the result is the quality of the move ordering. Without a move
+ordering the beam keeps the first legal moves. Equal root moves are still
+decided by their rank in the move ordering.
+
+Alpha-beta pruning works inside the beam and does not change its result, and
+beam search combines with limits and iterative deepening. A position whose
+moves were dropped is never reported as solved, so a search with a beam only
+ends iterative deepening early where nothing was dropped.
+
+A beam cannot be combined with a transposition table or a canonicalizer,
+because the table assumes that the scores it stores are exact and would be
+corrupted by values that depend on the width of the beam.
+
 ## Outcomes and Evaluation
 
 A `Game` reports whether a position is terminal and, if so, its `Outcome`
@@ -127,7 +174,9 @@ tree-forge/
 │       ├── algorithms/
 │       │   ├── __init__.py
 │       │   ├── _base.py
+│       │   ├── _table.py
 │       │   ├── minimax.py
+│       │   ├── negamax.py
 │       │   └── random_search.py
 │       │
 │       └── caching/
