@@ -7,7 +7,6 @@ from .core import (
 	MoveOrdering,
 	Outcome,
 	SearchAlgorithm,
-	SearchConfig,
 	SearchLimits,
 	SearchResult,
 	SearchStatistics,
@@ -18,6 +17,8 @@ from .algorithms import (
 	RandomSearch,
 	Minimax,
 	Negamax,
+	SearchConfigurationWarning,
+	create_search,
 )
 
 from .caching import (
@@ -37,7 +38,6 @@ __all__ = [
 	"MoveOrdering",
 	"Outcome",
 	"SearchAlgorithm",
-	"SearchConfig",
 	"SearchLimits",
 	"SearchResult",
 	"SearchStatistics",
@@ -46,6 +46,8 @@ __all__ = [
 	"RandomSearch",
 	"Minimax",
 	"Negamax",
+	"create_search",
+	"SearchConfigurationWarning",
 	
 	"SearchDependencyTracker",
 	"StoreOutcome",

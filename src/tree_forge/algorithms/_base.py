@@ -228,8 +228,13 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 	moves were dropped is never solved, so a search with a beam is only
 	reported as solved where nothing was dropped. Equal root moves are
 	still decided by their rank in the move ordering. A beam cannot be
-	combined with a transposition table, because the table assumes that
-	the scores it stores are exact.
+	combined with a transposition table or a canonicalizer, because the
+	table assumes that the scores it stores are exact.
+
+	A canonicalizer and a transposition table go together: the
+	canonicalizer identifies the positions in the table, and the table
+	cannot work without it. Neither is created on the caller's behalf,
+	so passing only one of them is an error.
 
 	An iterative deepening search that a limit stops returns the best
 	move of its last completed iteration. The unfinished iteration is
@@ -271,21 +276,19 @@ class _TreeSearch(ABC, Generic[StateT, MoveT, PlayerT, UndoT]):
 				"A canonicalizer is required when using a transposition table"
 			)
 
+		if canonicalizer is not None and transposition_table is None:
+			raise ValueError(
+				"A transposition table is required when using a "
+				"canonicalizer, because the canonicalizer only identifies "
+				"the positions in the table"
+			)
+
 		self.game = game
 		self.evaluator = evaluator if evaluator is not None else Evaluator()
 		self.limits = limits or SearchLimits()
 		self.alpha_beta = alpha_beta
 		self.canonicalizer = canonicalizer
-
-		if canonicalizer is not None:
-			self.transposition_table = (
-				transposition_table
-				if transposition_table is not None
-				else TranspositionTable()
-			)
-		else:
-			self.transposition_table = None
-
+		self.transposition_table = transposition_table
 		self.move_ordering = move_ordering
 		self.clock = clock
 		self.iterative_deepening = iterative_deepening
