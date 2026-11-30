@@ -84,10 +84,15 @@ class TestTreeSearchConfiguration:
 		with pytest.raises(ValueError, match="canonicalizer"):
 			FixedSearch(game, transposition_table=TranspositionTable())
 
-	def test_a_canonicalizer_creates_a_table(self, game: TreeGame) -> None:
-		search = FixedSearch(game, canonicalizer=TreeCanonicalizer())
+	def test_a_canonicalizer_requires_a_table(self, game: TreeGame) -> None:
+		with pytest.raises(ValueError, match="table is required"):
+			FixedSearch(game, canonicalizer=TreeCanonicalizer())
 
-		assert isinstance(search.transposition_table, TranspositionTable)
+	def test_no_table_is_created_on_the_callers_behalf(
+		self,
+		game: TreeGame,
+	) -> None:
+		assert FixedSearch(game).transposition_table is None
 
 	def test_a_supplied_table_is_used(self, game: TreeGame) -> None:
 		table = TranspositionTable()
@@ -176,7 +181,11 @@ class TestTreeSearchResult:
 		self,
 		game: TreeGame,
 	) -> None:
-		search = FixedSearch(game, canonicalizer=TreeCanonicalizer())
+		search = FixedSearch(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		statistics = search.search(game.initial_state()).statistics
 

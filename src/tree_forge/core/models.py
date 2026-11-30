@@ -52,7 +52,6 @@ class SearchAlgorithm(Enum):
 
 	MINIMAX = auto()
 	NEGAMAX = auto()
-	BEAM = auto()
 
 
 class SearchTerminationReason(Enum):
@@ -104,26 +103,6 @@ class SearchLimits:
 
 		if self.node_limit is not None and self.node_limit < 1:
 			raise ValueError("node_limit must be at least 1 or None")
-
-
-@dataclass(frozen=True, slots=True)
-class SearchConfig:
-	"""Configuration shared by search algorithms."""
-
-	algorithm: SearchAlgorithm = SearchAlgorithm.NEGAMAX
-	limits: SearchLimits = field(default_factory=SearchLimits)
-
-	alpha_beta: bool = True
-	iterative_deepening: bool = True
-
-	beam_width: int = 8
-
-	use_transposition_table: bool = True
-	use_canonicalization: bool = False
-
-	def __post_init__(self) -> None:
-		if self.beam_width < 1:
-			raise ValueError("beam_width must be at least 1")
 
 
 @dataclass(slots=True)

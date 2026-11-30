@@ -20,6 +20,59 @@ Planned capabilities include:
 - Search limits and cancellation.
 - Search statistics.
 
+## Creating a Search
+
+`create_search()` builds a `Minimax` or a `Negamax` from individual settings:
+
+```python
+search = create_search(
+	game,
+	algorithm=SearchAlgorithm.NEGAMAX,
+	max_depth=None,
+	time_limit_seconds=1.0,
+	alpha_beta=True,
+	iterative_deepening=True,
+	use_transposition_table=True,
+	dependency_tracking=True,
+	evaluator=evaluator,
+	canonicalizer=canonicalizer,
+	move_ordering=ordering,
+)
+```
+
+Every setting is off unless it is asked for, and the limits have the defaults
+of `SearchLimits`. `algorithm` is `MINIMAX` or `NEGAMAX`, and `beam_width` turns
+either of them into a beam search.
+
+The search classes enforce their own requirements, and `create_search()` checks
+the same things before it creates one:
+
+- A transposition table needs a canonicalizer, which identifies the positions,
+  and a canonicalizer needs a table to identify them in. Neither is created for
+  the other.
+- A beam search never uses a table, because its scores are not exact. Asking for
+  both is an error, whichever setting asks for the table.
+- Iterative deepening without a depth limit needs another limit.
+- With a table that is passed in, `dependency_tracking=True` needs a table that
+  tracks dependencies, because that is decided when the table is created.
+
+These are errors (`ValueError`) in the classes and in `create_search()`, and
+nothing is changed to make a combination work.
+
+`create_search()` does resolve one kind of dependency, and says so. The table
+settings `use_canonicalization` (use the canonicalizer's symmetries instead of
+exact keys), `dependency_tracking` and `transposition_table` all need a table.
+If `use_transposition_table` is off, `create_search()` switches it on and issues
+a `SearchConfigurationWarning` that names the settings that needed it. A
+canonicalizer on its own does not count: with nothing that needs a table, it is
+an error. Set `use_transposition_table=True` to avoid the warning, or turn the
+warning into an error with the `warnings` module.
+
+`create_search()` creates a new table for each search. Pass `transposition_table=`
+to share one between searches. Dependency tracking is a setting of the table, so
+a table that is passed keeps its own, and `dependency_tracking` only decides
+whether a table that `create_search()` creates tracks dependencies.
+
 ## Minimax and Negamax
 
 `Minimax` and `Negamax` are two formulations of the same search. They take the
@@ -79,6 +132,7 @@ search = Minimax(
 	limits=SearchLimits(max_depth=None, time_limit_seconds=1.0),
 	alpha_beta=True,
 	canonicalizer=canonicalizer,
+	transposition_table=TranspositionTable(),
 	iterative_deepening=True,
 )
 ```
@@ -175,6 +229,7 @@ tree-forge/
 │       │   ├── __init__.py
 │       │   ├── _base.py
 │       │   ├── _table.py
+│       │   ├── factory.py
 │       │   ├── minimax.py
 │       │   ├── negamax.py
 │       │   └── random_search.py

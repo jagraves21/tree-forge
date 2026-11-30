@@ -9,7 +9,7 @@ from connect_four import (
 	Move,
 	Player,
 )
-from tree_forge import Minimax, SearchLimits
+from tree_forge import Minimax, SearchLimits, TranspositionTable
 
 
 WIN_SCORE = ConnectFourEvaluator.WIN_SCORE
@@ -31,6 +31,11 @@ MID_GAME = [3, 3, 4, 2, 3, 5]
 
 
 def make_search(game: ConnectFourGame, depth: int, **kwargs) -> Minimax:
+	# A canonicalizer needs a table, and a table keeps its entries, so
+	# every search gets a new one.
+	if "canonicalizer" in kwargs and "transposition_table" not in kwargs:
+		kwargs["transposition_table"] = TranspositionTable()
+
 	return Minimax(
 		game,
 		evaluator=ConnectFourEvaluator(),

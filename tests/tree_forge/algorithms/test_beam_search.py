@@ -137,7 +137,11 @@ class TestBeamWidthValidation:
 		cls,
 		game: TreeGame,
 	) -> None:
-		cls(game, canonicalizer=TreeCanonicalizer())
+		cls(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 
 class TestBeamSelection:
