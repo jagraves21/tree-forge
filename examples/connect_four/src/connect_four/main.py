@@ -482,6 +482,12 @@ def main(
 				"to use the transposition table."
 			)
 
+		if config["canonicalization"] and not config["transposition_table"]:
+			raise ValueError(
+				f"{player.name} canonicalization requires "
+				"the transposition table."
+			)
+
 	if games > 1 and "human" in player_types.values():
 		raise ValueError(
 			"--games greater than 1 requires both players "
@@ -603,6 +609,12 @@ def validate_arguments(args, parser):
 			parser.error(
 				f"{player.name} currently requires canonicalization "
 				"to use the transposition table."
+			)
+
+		if config["canonicalization"] and not config["transposition_table"]:
+			parser.error(
+				f"{player.name} canonicalization requires "
+				"the transposition table."
 			)
 
 	if args["games"] > 1 and "human" in player_types.values():
