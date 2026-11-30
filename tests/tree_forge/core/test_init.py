@@ -12,7 +12,6 @@ EXPECTED_EXPORTS = {
 	"CanonicalPosition": models,
 	"Outcome": models,
 	"SearchAlgorithm": models,
-	"SearchConfig": models,
 	"SearchLimits": models,
 	"SearchResult": models,
 	"SearchStatistics": models,

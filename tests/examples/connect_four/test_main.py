@@ -180,7 +180,7 @@ class TestCreateMinimax:
 	def test_enables_the_canonicalizer(self, game: ConnectFourGame) -> None:
 		minimax, _ = main_module.create_minimax(
 			game,
-			make_config(canonicalization=True),
+			make_config(canonicalization=True, transposition_table=True),
 		)
 
 		assert isinstance(minimax.canonicalizer, ConnectFourCanonicalizer)
@@ -426,6 +426,11 @@ class TestParseArguments:
 			id="several-games-with-humans",
 		),
 		pytest.param(
+			("--red-player", "minimax", "--canonicalization"),
+			"RED canonicalization requires the transposition table",
+			id="canonicalization-without-table",
+		),
+		pytest.param(
 			("--red-player", "minimax", "--dependency-tracking"),
 			"RED dependency tracking requires the transposition table",
 			id="tracking-without-table",
@@ -515,6 +520,10 @@ class TestMainValidation:
 		with pytest.raises(ValueError, match="canonicalization"):
 			run_main(transposition_table=True)
 
+	def test_rejects_canonicalization_without_a_table(self) -> None:
+		with pytest.raises(ValueError, match="canonicalization requires"):
+			run_main(canonicalization=True)
+
 	def test_rejects_several_games_with_a_human_player(self) -> None:
 		with pytest.raises(ValueError, match="--games"):
 			run_main(red_player="human", games=2)
@@ -546,9 +555,6 @@ class TestMainSmoke:
 			evaluator=True,
 			move_ordering=ordering,
 		)
-
-	def test_canonicalization_alone(self) -> None:
-		run_main(canonicalization=True)
 
 	def test_transposition_table(self) -> None:
 		run_main(canonicalization=True, transposition_table=True)

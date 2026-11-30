@@ -187,10 +187,12 @@ CONFIGURATIONS = {
 	"alpha-beta-table": lambda: dict(
 		alpha_beta=True,
 		canonicalizer=ConnectFourCanonicalizer(),
+		transposition_table=TranspositionTable(),
 	),
 	"alpha-beta-table-ordering": lambda: dict(
 		alpha_beta=True,
 		canonicalizer=ConnectFourCanonicalizer(),
+		transposition_table=TranspositionTable(),
 		move_ordering=ConnectFourMoveOrdering(),
 	),
 	"alpha-beta-tracked-ordering": lambda: dict(

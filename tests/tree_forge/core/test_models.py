@@ -7,7 +7,6 @@ from tree_forge.core.models import (
 	CanonicalPosition,
 	Outcome,
 	SearchAlgorithm,
-	SearchConfig,
 	SearchLimits,
 	SearchResult,
 	SearchStatistics,
@@ -115,7 +114,6 @@ class TestSearchAlgorithm:
 		assert {algorithm.name for algorithm in SearchAlgorithm} == {
 			"MINIMAX",
 			"NEGAMAX",
-			"BEAM",
 		}
 
 	def test_algorithms_have_distinct_values(self) -> None:
@@ -235,61 +233,6 @@ class TestSearchLimits:
 
 		assert "cancellation_event" not in repr(limits)
 		assert "max_depth=6" in repr(limits)
-
-
-class TestSearchConfig:
-	def test_default_values(self) -> None:
-		config = SearchConfig()
-
-		assert config.algorithm is SearchAlgorithm.NEGAMAX
-		assert config.limits == SearchLimits()
-		assert config.alpha_beta is True
-		assert config.iterative_deepening is True
-		assert config.beam_width == 8
-		assert config.use_transposition_table is True
-		assert config.use_canonicalization is False
-
-	def test_custom_values(self) -> None:
-		limits = SearchLimits(max_depth=10)
-
-		config = SearchConfig(
-			algorithm=SearchAlgorithm.BEAM,
-			limits=limits,
-			alpha_beta=False,
-			iterative_deepening=False,
-			beam_width=4,
-			use_transposition_table=False,
-			use_canonicalization=True,
-		)
-
-		assert config.algorithm is SearchAlgorithm.BEAM
-		assert config.limits is limits
-		assert config.alpha_beta is False
-		assert config.iterative_deepening is False
-		assert config.beam_width == 4
-		assert config.use_transposition_table is False
-		assert config.use_canonicalization is True
-
-	def test_default_limits_are_created_per_instance(self) -> None:
-		first = SearchConfig()
-		second = SearchConfig()
-
-		assert first.limits == second.limits
-		assert first.limits is not second.limits
-
-	def test_accepts_smallest_beam_width(self) -> None:
-		assert SearchConfig(beam_width=1).beam_width == 1
-
-	@pytest.mark.parametrize("beam_width", [0, -1, -100])
-	def test_rejects_beam_width_below_one(self, beam_width: int) -> None:
-		with pytest.raises(ValueError, match="beam_width must be at least 1"):
-			SearchConfig(beam_width=beam_width)
-
-	def test_is_immutable(self) -> None:
-		config = SearchConfig()
-
-		with pytest.raises(FrozenInstanceError):
-			config.beam_width = 2
 
 
 STATISTIC_NAMES = [

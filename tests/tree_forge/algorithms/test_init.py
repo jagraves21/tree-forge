@@ -1,12 +1,14 @@
 import pytest
 
 import tree_forge.algorithms as algorithms
-from tree_forge.algorithms import minimax, negamax, random_search
+from tree_forge.algorithms import factory, minimax, negamax, random_search
 
 
 EXPECTED_EXPORTS = {
 	"Minimax": minimax,
 	"Negamax": negamax,
+	"create_search": factory,
+	"SearchConfigurationWarning": factory,
 	"RandomSearch": random_search,
 }
 

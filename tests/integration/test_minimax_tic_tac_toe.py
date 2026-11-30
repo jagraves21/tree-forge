@@ -11,7 +11,7 @@ from tic_tac_toe import (
 	TicTacToeGame,
 	TicTacToeMoveOrdering,
 )
-from tree_forge import Minimax, Outcome, SearchLimits
+from tree_forge import Minimax, Outcome, SearchLimits, TranspositionTable
 
 
 FULL_DEPTH = SearchLimits(max_depth=9)
@@ -42,6 +42,11 @@ POSITIONS = {
 
 
 def make_search(game: TicTacToeGame, depth: int = 9, **kwargs) -> Minimax:
+	# A canonicalizer needs a table, and a table keeps its entries, so
+	# every search gets a new one.
+	if "canonicalizer" in kwargs and "transposition_table" not in kwargs:
+		kwargs["transposition_table"] = TranspositionTable()
+
 	return Minimax(
 		game,
 		evaluator=TicTacToeEvaluator(),

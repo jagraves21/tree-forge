@@ -137,26 +137,38 @@ class TestMinimaxInit:
 		with pytest.raises(ValueError, match="canonicalizer is required"):
 			Minimax(game, transposition_table=TranspositionTable())
 
-	def test_canonicalizer_creates_a_default_table(
+	def test_canonicalizer_without_a_table_is_rejected(
 		self,
 		game: TreeGame,
 	) -> None:
-		search = Minimax(game, canonicalizer=TreeCanonicalizer())
+		with pytest.raises(ValueError, match="table is required"):
+			Minimax(game, canonicalizer=TreeCanonicalizer())
 
-		assert isinstance(search.transposition_table, TranspositionTable)
-		assert len(search.transposition_table) == 0
-		assert search.transposition_table.dependency_tracking is False
+	def test_no_table_is_created_on_the_callers_behalf(
+		self,
+		game: TreeGame,
+	) -> None:
+		assert Minimax(game).transposition_table is None
 
-	def test_default_tables_are_not_shared_between_searches(
+	def test_a_supplied_table_can_be_shared_between_searches(
 		self,
 		game: TreeGame,
 	) -> None:
 		canonicalizer = TreeCanonicalizer()
+		table = TranspositionTable()
 
-		first = Minimax(game, canonicalizer=canonicalizer)
-		second = Minimax(game, canonicalizer=canonicalizer)
+		first = Minimax(
+			game,
+			canonicalizer=canonicalizer,
+			transposition_table=table,
+		)
+		second = Minimax(
+			game,
+			canonicalizer=canonicalizer,
+			transposition_table=table,
+		)
 
-		assert first.transposition_table is not second.transposition_table
+		assert first.transposition_table is second.transposition_table
 
 	def test_uses_supplied_table(self, game: TreeGame) -> None:
 		table = TranspositionTable(dependency_tracking=True)
@@ -979,7 +991,11 @@ class TestMinimaxStatisticsAvailability:
 		game: TreeGame,
 		name: str,
 	) -> None:
-		search = make_search(game, canonicalizer=TreeCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		statistics = search.search(game.initial_state()).statistics
 
@@ -991,7 +1007,11 @@ class TestMinimaxStatisticsAvailability:
 		game: TreeGame,
 		name: str,
 	) -> None:
-		search = make_search(game, canonicalizer=TreeCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		statistics = search.search(game.initial_state()).statistics
 
@@ -1056,7 +1076,11 @@ class TestMinimaxStatisticsAvailability:
 		self,
 		game: TreeGame,
 	) -> None:
-		search = make_search(game, canonicalizer=TreeCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		first = search.search(game.initial_state()).statistics
 		second = search.search(game.initial_state()).statistics
@@ -1064,7 +1088,11 @@ class TestMinimaxStatisticsAvailability:
 		assert second.transposition_table_size == first.transposition_table_size
 
 	def test_table_size_counts_positions_not_writes(self, game: TreeGame) -> None:
-		search = make_search(game, canonicalizer=TreeCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		statistics = search.search(game.initial_state()).statistics
 
@@ -1091,7 +1119,11 @@ class TestMinimaxStatisticsAvailability:
 		assert statistics.transposition_table_size == 8
 
 	def test_a_first_search_measures_zero_hits(self, game: TreeGame) -> None:
-		search = make_search(game, canonicalizer=TreeCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		statistics = search.search(game.initial_state()).statistics
 
@@ -1383,6 +1415,8 @@ class TestMinimaxMoveOrdering:
 
 def seeded_search(game: TreeGame, cached_move: str, **kwargs) -> Minimax:
 	"""A search whose table already remembers a best move for the root."""
+	kwargs.setdefault("transposition_table", TranspositionTable())
+
 	search = make_minimax(
 		game,
 		limits=SearchLimits(max_depth=None),
@@ -1475,6 +1509,7 @@ class TestMinimaxRootTies:
 			depth=None,
 			alpha_beta=alpha_beta,
 			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
 		).search(TreeState())
 
 		assert earlier.best_move == TreeMove("b")
@@ -1590,6 +1625,8 @@ class TestMinimaxRootTies:
 class TestMinimaxTranspositionTable:
 	@staticmethod
 	def make_cached_search(game: TreeGame, **kwargs) -> Minimax:
+		kwargs.setdefault("transposition_table", TranspositionTable())
+
 		return make_search(game, canonicalizer=TreeCanonicalizer(), **kwargs)
 
 	def test_results_match_a_search_without_a_table(
@@ -1794,7 +1831,11 @@ class TestMinimaxTranspositionTable:
 		self,
 		game: TreeGame,
 	) -> None:
-		search = make_search(game, canonicalizer=PrefixingCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=PrefixingCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		search.search(game.initial_state())
 
@@ -1876,7 +1917,11 @@ class TestMinimaxTranspositionTable:
 		assert parent.solved is False
 
 	def test_cached_best_move_is_searched_first(self, game: TreeGame) -> None:
-		search = make_search(game, canonicalizer=PrefixingCanonicalizer())
+		search = make_search(
+			game,
+			canonicalizer=PrefixingCanonicalizer(),
+			transposition_table=TranspositionTable(),
+		)
 
 		# Too shallow to reuse the score, but its best move is a hint.
 		search.transposition_table.store(
@@ -1900,6 +1945,7 @@ class TestMinimaxTranspositionTable:
 		search = make_search(
 			game,
 			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
 			move_ordering=ReversingMoveOrdering(),
 		)
 
@@ -2524,8 +2570,15 @@ class TestMinimaxInfiniteScores:
 		configurations = (
 			dict(),
 			dict(alpha_beta=True),
-			dict(canonicalizer=TreeCanonicalizer()),
-			dict(alpha_beta=True, canonicalizer=TreeCanonicalizer()),
+			dict(
+				canonicalizer=TreeCanonicalizer(),
+				transposition_table=TranspositionTable(),
+			),
+			dict(
+				alpha_beta=True,
+				canonicalizer=TreeCanonicalizer(),
+				transposition_table=TranspositionTable(),
+			),
 			dict(
 				alpha_beta=True,
 				canonicalizer=TreeCanonicalizer(),
@@ -2550,11 +2603,7 @@ class TestMinimaxInfiniteScores:
 				result = Minimax(
 					game,
 					limits=SearchLimits(max_depth=None),
-					**{
-						key: value
-						for key, value in configuration.items()
-						if key != "transposition_table"
-					},
+					**configuration,
 				).search(TreeState(current_player=root_player))
 
 				results.add((result.score, result.best_move))
@@ -2656,6 +2705,7 @@ class TestMinimaxInfiniteScores:
 			game,
 			limits=SearchLimits(max_depth=None),
 			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
 		)
 
 		result = search.search(game.initial_state())
@@ -2677,6 +2727,7 @@ class TestMinimaxInfiniteScores:
 			limits=SearchLimits(max_depth=None),
 			alpha_beta=True,
 			canonicalizer=TreeCanonicalizer(),
+			transposition_table=TranspositionTable(),
 		).search(game.initial_state())
 
 		assert result.score == inf
