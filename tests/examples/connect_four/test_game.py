@@ -147,7 +147,7 @@ class TestGameStateString:
 
 		expected_lines += [
 			"└───┴───┴───┴───┴───┴───┴───┘",
-			"Current player: R",
+			"Current player: RED",
 			"Moves played: 0",
 		]
 
@@ -168,7 +168,7 @@ class TestGameStateString:
 
 		assert lines[-4] == "│ R │   │   │ R │   │   │   │"
 		assert lines[-6] == "│   │   │   │ Y │   │   │   │"
-		assert lines[-2] == "Current player: Y"
+		assert lines[-2] == "Current player: YELLOW"
 		assert lines[-1] == "Moves played: 3"
 
 

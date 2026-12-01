@@ -83,9 +83,12 @@ class GameState:
 			"└" + "───┴" * (BOARD_COLUMNS - 1) + "───┘"
 		)
 
-		lines.append(
-			f"Current player: {symbols[self.current_player]}"
+		current_player = symbols.get(
+			self.current_player.name,
+			self.current_player.name,
 		)
+
+		lines.append( f"Current player: {current_player}")
 		lines.append(f"Moves played: {self.move_count}")
 
 		return "\n".join(lines)
