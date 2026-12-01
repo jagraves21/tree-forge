@@ -1,10 +1,17 @@
 import argparse
 import random
+import re
+import sys
+import warnings
 from collections import defaultdict
 from statistics import mean, stdev
 from time import perf_counter, sleep
 
-from tree_forge import Minimax, SearchLimits, TranspositionTable
+from tree_forge import (
+	SearchAlgorithm,
+	SearchConfigurationWarning,
+	create_search,
+)
 
 from . import (
 	ConnectFourCanonicalizer,
@@ -34,7 +41,6 @@ MOVE_ORDERING_CHOICES = (
 	"random",
 )
 
-
 STATISTIC_FIELDS = (
 	"nodes_visited",
 	"leaf_nodes",
@@ -46,6 +52,135 @@ STATISTIC_FIELDS = (
 	"transposition_table_refreshes",
 )
 
+PLAYER_TYPES = ("human", "minimax", "negamax", "random")
+
+# The player types that are computer players searching with an algorithm,
+# as the SearchAlgorithm of the same name.
+SEARCH_PLAYER_TYPES = ("minimax", "negamax")
+
+# The defaults of the command line arguments.
+DEFAULT_PLAYER_TYPE = "human"
+DEFAULT_GAMES = 1
+DEFAULT_DELAY = 0.5
+DEFAULT_QUIET = False
+DEFAULT_MAX_DEPTH = 4
+DEFAULT_TIME_LIMIT_SECONDS = None
+DEFAULT_NODE_LIMIT = None
+DEFAULT_ALPHA_BETA = False
+DEFAULT_ITERATIVE_DEEPENING = False
+DEFAULT_BEAM_WIDTH = None
+DEFAULT_USE_TRANSPOSITION_TABLE = False
+DEFAULT_USE_CANONICALIZATION = False
+DEFAULT_DEPENDENCY_TRACKING = False
+DEFAULT_MOVE_ORDERING = "none"
+DEFAULT_EVALUATOR = False
+
+# The command line prefix of each player, as in --red-player.
+PLAYER_PREFIXES = {
+	Player.RED: "red",
+	Player.YELLOW: "yellow",
+}
+
+
+class Unset:
+	"""The value of a player's setting that was not given."""
+
+	def __repr__(self):
+		return "UNSET"
+
+
+UNSET = Unset()
+
+
+def depth_or_none(text):
+	return None if text.lower() == "none" else int(text)
+
+
+# The search settings. Each one is a setting of create_search(), under
+# the same name, and can be set for both players with its flag, or for
+# one player with the flag prefixed by that player, as in
+# --red-max-depth. A player's own setting overrides the global one.
+SEARCH_OPTIONS = {
+	"max_depth": {
+		"default": DEFAULT_MAX_DEPTH,
+		"flags": ("--max-depth",),
+		"type": depth_or_none,
+		"help": "The maximum search depth, or none for no depth limit.",
+	},
+	"time_limit_seconds": {
+		"default": DEFAULT_TIME_LIMIT_SECONDS,
+		"flags": ("--time-limit-seconds",),
+		"type": float,
+		"help": "The time a search may take, in seconds.",
+	},
+	"node_limit": {
+		"default": DEFAULT_NODE_LIMIT,
+		"flags": ("--node-limit",),
+		"type": int,
+		"help": "The number of positions a search may visit.",
+	},
+	"alpha_beta": {
+		"default": DEFAULT_ALPHA_BETA,
+		"flags": ("--alpha-beta",),
+		"action": "store_true",
+		"help": "Prune the search with alpha-beta.",
+	},
+	"iterative_deepening": {
+		"default": DEFAULT_ITERATIVE_DEEPENING,
+		"flags": ("--iterative-deepening",),
+		"action": "store_true",
+		"help": "Search to depth 1, 2, 3 and so on.",
+	},
+	"beam_width": {
+		"default": DEFAULT_BEAM_WIDTH,
+		"flags": ("--beam-width",),
+		"type": int,
+		"help": "Search only this many moves in every position.",
+	},
+	"use_transposition_table": {
+		"default": DEFAULT_USE_TRANSPOSITION_TABLE,
+		"flags": ("--use-transposition-table",),
+		"action": "store_true",
+		"help": "Cache positions in a transposition table.",
+	},
+	"use_canonicalization": {
+		"default": DEFAULT_USE_CANONICALIZATION,
+		"flags": ("--use-canonicalization",),
+		"action": "store_true",
+		"help": "Treat symmetric positions as one in the table.",
+	},
+	"dependency_tracking": {
+		"default": DEFAULT_DEPENDENCY_TRACKING,
+		"flags": ("--dependency-tracking",),
+		"action": "store_true",
+		"help": "Track dependencies between positions in the table.",
+	},
+	"move_ordering": {
+		"default": DEFAULT_MOVE_ORDERING,
+		"flags": ("--move-ordering",),
+		"choices": MOVE_ORDERING_CHOICES,
+		"help": "The move-ordering strategy.",
+	},
+	"evaluator": {
+		"default": DEFAULT_EVALUATOR,
+		"flags": ("--evaluator",),
+		"action": "store_true",
+		"help": "Use the Connect Four heuristic evaluator.",
+	},
+}
+
+# The settings that choose an object of this game. The others are passed
+# on to create_search() as they are.
+OBJECT_OPTIONS = ("move_ordering", "evaluator")
+
+# The settings that need a transposition table, and so a canonicalizer to
+# identify the positions in it.
+TABLE_OPTIONS = (
+	"use_transposition_table",
+	"use_canonicalization",
+	"dependency_tracking",
+)
+
 
 class ArgumentParser(argparse.ArgumentParser):
 	def error(self, message):
@@ -53,118 +188,203 @@ class ArgumentParser(argparse.ArgumentParser):
 		self.exit(2, f"{self.prog}: error: {message}\n")
 
 
-def resolve_player_config(
-	player,
-	depth,
-	alpha_beta,
-	move_ordering,
-	evaluator,
-	canonicalization,
-	transposition_table,
-	dependency_tracking,
-):
-	return {
-		"depth": (
-			depth
-			if player["depth"] is None
-			else player["depth"]
-		),
-		"alpha_beta": (
-			alpha_beta
-			if player["alpha_beta"] is None
-			else player["alpha_beta"]
-		),
-		"move_ordering": (
-			move_ordering
-			if player["move_ordering"] is None
-			else player["move_ordering"]
-		),
-		"evaluator": (
-			evaluator
-			if player["evaluator"] is None
-			else player["evaluator"]
-		),
-		"canonicalization": (
-			canonicalization
-			if player["canonicalization"] is None
-			else player["canonicalization"]
-		),
-		"transposition_table": (
-			transposition_table
-			if player["transposition_table"] is None
-			else player["transposition_table"]
-		),
-		"dependency_tracking": (
-			dependency_tracking
-			if player["dependency_tracking"] is None
-			else player["dependency_tracking"]
-		),
+def positive_int(text):
+	value = int(text)
+
+	if value < 1:
+		raise argparse.ArgumentTypeError("must be at least 1")
+
+	return value
+
+
+def non_negative_float(text):
+	value = float(text)
+
+	if value < 0:
+		raise argparse.ArgumentTypeError("cannot be negative")
+
+	return value
+
+
+def add_search_option(parser, name, option, prefix=None):
+	"""Add a search setting, for both players or for the player with a prefix."""
+	flags = option["flags"]
+	arguments = {
+		key: value
+		for key, value in option.items()
+		if key not in ("flags", "help")
 	}
 
-
-def create_minimax(game, config):
-	canonicalizer = (
-		ConnectFourCanonicalizer()
-		if config["canonicalization"]
-		else None
-	)
-
-	transposition_table = (
-		TranspositionTable(
-			dependency_tracking=config["dependency_tracking"]
+	if prefix is None:
+		default = option["default"]
+		arguments["help"] = (
+			f"{option['help']} (default: {default})"
+			if default not in (None, False)
+			else option["help"]
 		)
-		if config["transposition_table"]
-		else None
+		parser.add_argument(*flags, dest=name, **arguments)
+
+		return
+
+	arguments["default"] = UNSET
+	arguments["help"] = f"{option['help']} For this player only."
+
+	parser.add_argument(
+		*(f"--{prefix}-{flag[2:]}" for flag in flags),
+		dest=f"{prefix}_{name}",
+		**arguments,
 	)
+
+
+def create_parser():
+	parser = ArgumentParser(
+		description="Play Connect Four against a human or AI opponent."
+	)
+
+	for prefix in PLAYER_PREFIXES.values():
+		parser.add_argument(
+			f"--{prefix}-player",
+			choices=PLAYER_TYPES,
+			default=DEFAULT_PLAYER_TYPE,
+		)
+
+	parser.add_argument("--games", type=positive_int, default=DEFAULT_GAMES)
+
+	parser.add_argument(
+		"--delay",
+		type=non_negative_float,
+		default=DEFAULT_DELAY,
+	)
+
+	parser.add_argument(
+		"--quiet",
+		action="store_true",
+		default=DEFAULT_QUIET,
+		help="Only print the final board for each game and the match summary.",
+	)
+
+	for name, option in SEARCH_OPTIONS.items():
+		add_search_option(parser, name, option)
+
+		for prefix in PLAYER_PREFIXES.values():
+			add_search_option(parser, name, option, prefix)
+
+	return parser
+
+
+def parse_arguments():
+	parser = create_parser()
+	args = vars(parser.parse_args())
+
+	if args["games"] > 1 and "human" in (
+		args[f"{prefix}_player"] for prefix in PLAYER_PREFIXES.values()
+	):
+		parser.error(
+			"--games greater than 1 requires both players "
+			"to be computer-controlled."
+		)
+
+	return args
+
+
+def resolve_player_options(args, prefix):
+	"""Return a player's search settings: its own, else the global ones."""
+	options = {}
+
+	for name in SEARCH_OPTIONS:
+		value = args[f"{prefix}_{name}"]
+		options[name] = args[name] if value is UNSET else value
+
+	return options
+
+
+def create_ai(game, player_type, options):
+	"""Create the search of a player type. create_search() checks the settings."""
+	settings = {
+		name: value
+		for name, value in options.items()
+		if name not in OBJECT_OPTIONS
+	}
 
 	move_ordering_type = MOVE_ORDERING_TYPES.get(
-		config["move_ordering"]
+		options.get("move_ordering", "none")
 	)
 
-	move_ordering = (
-		move_ordering_type()
-		if move_ordering_type is not None
-		else None
-	)
+	# The canonicalizer only serves the table, which create_search()
+	# refuses to combine with nothing that needs a table.
+	needs_table = any(options.get(name) for name in TABLE_OPTIONS)
 
-	minimax = Minimax(
+	return create_search(
 		game,
-		evaluator=(
-			ConnectFourEvaluator()
-			if config["evaluator"]
-			else None
+		algorithm=SearchAlgorithm[player_type.upper()],
+		**settings,
+		evaluator=ConnectFourEvaluator() if options.get("evaluator") else None,
+		canonicalizer=ConnectFourCanonicalizer() if needs_table else None,
+		move_ordering=(
+			move_ordering_type() if move_ordering_type is not None else None
 		),
-		limits=SearchLimits(max_depth=config["depth"]),
-		alpha_beta=config["alpha_beta"],
-		canonicalizer=canonicalizer,
-		transposition_table=transposition_table,
-		move_ordering=move_ordering,
 	)
 
-	return minimax, transposition_table
+
+def as_flags(message):
+	"""Name the settings in a message by their command line flags."""
+	return re.sub(
+		r"\b[a-z]+(?:_[a-z]+)+\b",
+		lambda match: (
+			"--" + match.group().replace("_", "-")
+			if match.group() in SEARCH_OPTIONS
+			else match.group()
+		),
+		message,
+	)
 
 
-def create_players(game, red_player, yellow_player, configs):
+def fail(message):
+	"""Report a problem with the command line and stop."""
+	print(f"error: {message}", file=sys.stderr)
+
+	raise SystemExit(2)
+
+
+def create_player_search(game, player, player_type, args):
+	"""Create the search of a player, and report what create_search() says."""
+	options = resolve_player_options(args, PLAYER_PREFIXES[player])
+
+	def show(message, category, filename, lineno, file=None, line=None):
+		print(
+			f"warning: {player.name}: {as_flags(str(message))}",
+			file=sys.stderr,
+		)
+
+	with warnings.catch_warnings():
+		warnings.simplefilter("always", SearchConfigurationWarning)
+		warnings.showwarning = show
+
+		try:
+			return create_ai(game, player_type, options)
+		except ValueError as error:
+			fail(f"{player.name}: {as_flags(str(error))}")
+
+
+def create_players(game, args):
 	players = {}
 	ais = {}
 	transposition_tables = {}
 
-	player_types = {
-		Player.RED: red_player,
-		Player.YELLOW: yellow_player,
-	}
+	for player, prefix in PLAYER_PREFIXES.items():
+		players[player] = args[f"{prefix}_player"]
 
-	for player, player_type in player_types.items():
-		if player_type == "minimax":
-			ais[player], transposition_tables[player] = create_minimax(
+		if players[player] in SEARCH_PLAYER_TYPES:
+			ais[player] = create_player_search(
 				game,
-				configs[player],
+				player,
+				players[player],
+				args,
 			)
+			transposition_tables[player] = ais[player].transposition_table
 		else:
 			ais[player] = None
 			transposition_tables[player] = None
-
-		players[player] = player_type
 
 	return players, ais, transposition_tables
 
@@ -231,6 +451,13 @@ def summarize(values, precision=1):
 	)
 
 
+def print_current_player(game, state, player_names):
+	"""Print the player to move, with its piece."""
+	player = game.current_player(state)
+
+	print(f"Current Player: {player_names[player]} ({player.name})")
+
+
 def play_game(
 	game,
 	players,
@@ -253,6 +480,7 @@ def play_game(
 	if not quiet:
 		print(f"\nStarting Game {game_number}:")
 		print(f"Turn: {turn_number}")
+		print_current_player(game, state, player_names)
 		print()
 		print(state)
 		print()
@@ -304,9 +532,8 @@ def play_game(
 			turn_number += 1
 
 			if not game.is_terminal(state):
-				next_player = game.current_player(state)
 				print(f"Turn: {turn_number}")
-				print(f"Current Player: {player_names[next_player]}")
+				print_current_player(game, state, player_names)
 			else:
 				print("Game Over")
 
@@ -377,128 +604,57 @@ def print_aggregate_statistics(
 
 
 def main(
-	red_player="human",
-	yellow_player="human",
-	depth=4,
-	red_depth=None,
-	yellow_depth=None,
-	alpha_beta=False,
-	red_alpha_beta=None,
-	yellow_alpha_beta=None,
-	move_ordering="none",
-	red_move_ordering=None,
-	yellow_move_ordering=None,
-	evaluator=False,
-	red_evaluator=None,
-	yellow_evaluator=None,
-	canonicalization=False,
-	red_canonicalization=None,
-	yellow_canonicalization=None,
-	transposition_table=False,
-	red_transposition_table=None,
-	yellow_transposition_table=None,
-	dependency_tracking=False,
-	red_dependency_tracking=None,
-	yellow_dependency_tracking=None,
-	games=1,
-	delay=0.5,
-	quiet=False,
+	red_player=DEFAULT_PLAYER_TYPE,
+	yellow_player=DEFAULT_PLAYER_TYPE,
+	games=DEFAULT_GAMES,
+	delay=DEFAULT_DELAY,
+	quiet=DEFAULT_QUIET,
+	max_depth=DEFAULT_MAX_DEPTH,
+	red_max_depth=UNSET,
+	yellow_max_depth=UNSET,
+	time_limit_seconds=DEFAULT_TIME_LIMIT_SECONDS,
+	red_time_limit_seconds=UNSET,
+	yellow_time_limit_seconds=UNSET,
+	node_limit=DEFAULT_NODE_LIMIT,
+	red_node_limit=UNSET,
+	yellow_node_limit=UNSET,
+	alpha_beta=DEFAULT_ALPHA_BETA,
+	red_alpha_beta=UNSET,
+	yellow_alpha_beta=UNSET,
+	iterative_deepening=DEFAULT_ITERATIVE_DEEPENING,
+	red_iterative_deepening=UNSET,
+	yellow_iterative_deepening=UNSET,
+	beam_width=DEFAULT_BEAM_WIDTH,
+	red_beam_width=UNSET,
+	yellow_beam_width=UNSET,
+	use_transposition_table=DEFAULT_USE_TRANSPOSITION_TABLE,
+	red_use_transposition_table=UNSET,
+	yellow_use_transposition_table=UNSET,
+	use_canonicalization=DEFAULT_USE_CANONICALIZATION,
+	red_use_canonicalization=UNSET,
+	yellow_use_canonicalization=UNSET,
+	dependency_tracking=DEFAULT_DEPENDENCY_TRACKING,
+	red_dependency_tracking=UNSET,
+	yellow_dependency_tracking=UNSET,
+	move_ordering=DEFAULT_MOVE_ORDERING,
+	red_move_ordering=UNSET,
+	yellow_move_ordering=UNSET,
+	evaluator=DEFAULT_EVALUATOR,
+	red_evaluator=UNSET,
+	yellow_evaluator=UNSET,
 ):
-	if red_player not in ("human", "minimax", "random"):
-		raise ValueError(f"Invalid Red player: {red_player}")
-
-	if yellow_player not in ("human", "minimax", "random"):
-		raise ValueError(f"Invalid Yellow player: {yellow_player}")
-
-	if games < 1:
-		raise ValueError("--games must be at least 1")
-
-	if delay < 0:
-		raise ValueError("--delay cannot be negative")
-
-	red_config = resolve_player_config(
-		{
-			"depth": red_depth,
-			"alpha_beta": red_alpha_beta,
-			"move_ordering": red_move_ordering,
-			"evaluator": red_evaluator,
-			"canonicalization": red_canonicalization,
-			"transposition_table": red_transposition_table,
-			"dependency_tracking": red_dependency_tracking,
-		},
-		depth,
-		alpha_beta,
-		move_ordering,
-		evaluator,
-		canonicalization,
-		transposition_table,
-		dependency_tracking,
-	)
-
-	yellow_config = resolve_player_config(
-		{
-			"depth": yellow_depth,
-			"alpha_beta": yellow_alpha_beta,
-			"move_ordering": yellow_move_ordering,
-			"evaluator": yellow_evaluator,
-			"canonicalization": yellow_canonicalization,
-			"transposition_table": yellow_transposition_table,
-			"dependency_tracking": yellow_dependency_tracking,
-		},
-		depth,
-		alpha_beta,
-		move_ordering,
-		evaluator,
-		canonicalization,
-		transposition_table,
-		dependency_tracking,
-	)
-
-	configs = {
-		Player.RED: red_config,
-		Player.YELLOW: yellow_config,
-	}
-
-	player_types = {
-		Player.RED: red_player,
-		Player.YELLOW: yellow_player,
-	}
-
-	for player, player_type in player_types.items():
-		if player_type != "minimax":
-			continue
-
-		config = configs[player]
-
-		if config["dependency_tracking"] and not config["transposition_table"]:
-			raise ValueError(
-				f"{player.name} dependency tracking requires "
-				"the transposition table."
-			)
-
-		if config["transposition_table"] and not config["canonicalization"]:
-			raise ValueError(
-				f"{player.name} currently requires canonicalization "
-				"to use the transposition table."
-			)
-
-		if config["canonicalization"] and not config["transposition_table"]:
-			raise ValueError(
-				f"{player.name} canonicalization requires "
-				"the transposition table."
-			)
-
-	if games > 1 and "human" in player_types.values():
-		raise ValueError(
-			"--games greater than 1 requires both players "
-			"to be computer-controlled."
-		)
+	# Every parameter is a command line argument, under the same name.
+	args = dict(locals())
 
 	game = ConnectFourGame()
 
+	# Create the AI instances and transposition tables only once.
+	# Reuse them across all games.
+	players, ais, transposition_tables = create_players(game, args)
+
 	player_names = {
-		Player.RED: f"Red ({red_player})",
-		Player.YELLOW: f"Yellow ({yellow_player})",
+		player: f"{player.name.title()} ({player_type})"
+		for player, player_type in players.items()
 	}
 
 	results = defaultdict(int)
@@ -506,18 +662,8 @@ def main(
 	# Each player's statistics are collected as one list of samples
 	# per statistic, with one sample per search.
 	statistics_totals = {
-		Player.RED: defaultdict(list),
-		Player.YELLOW: defaultdict(list),
+		player: defaultdict(list) for player in PLAYER_PREFIXES
 	}
-
-	# Create the AI instances and transposition tables only once.
-	# Reuse them across all games.
-	players, ais, transposition_tables = create_players(
-		game,
-		red_player,
-		yellow_player,
-		configs,
-	)
 
 	for game_number in range(1, games + 1):
 		winner = play_game(
@@ -542,221 +688,5 @@ def main(
 		)
 
 
-def validate_arguments(args, parser):
-	if args["games"] < 1:
-		parser.error("--games must be at least 1")
-
-	if args["delay"] < 0:
-		parser.error("--delay cannot be negative")
-
-	player_types = {
-		Player.RED: args["red_player"],
-		Player.YELLOW: args["yellow_player"],
-	}
-
-	configs = {
-		Player.RED: resolve_player_config(
-			{
-				"depth": args["red_depth"],
-				"alpha_beta": args["red_alpha_beta"],
-				"move_ordering": args["red_move_ordering"],
-				"evaluator": args["red_evaluator"],
-				"canonicalization": args["red_canonicalization"],
-				"transposition_table": args["red_transposition_table"],
-				"dependency_tracking": args["red_dependency_tracking"],
-			},
-			args["depth"],
-			args["alpha_beta"],
-			args["move_ordering"],
-			args["evaluator"],
-			args["canonicalization"],
-			args["transposition_table"],
-			args["dependency_tracking"],
-		),
-		Player.YELLOW: resolve_player_config(
-			{
-				"depth": args["yellow_depth"],
-				"alpha_beta": args["yellow_alpha_beta"],
-				"move_ordering": args["yellow_move_ordering"],
-				"evaluator": args["yellow_evaluator"],
-				"canonicalization": args["yellow_canonicalization"],
-				"transposition_table": args["yellow_transposition_table"],
-				"dependency_tracking": args["yellow_dependency_tracking"],
-			},
-			args["depth"],
-			args["alpha_beta"],
-			args["move_ordering"],
-			args["evaluator"],
-			args["canonicalization"],
-			args["transposition_table"],
-			args["dependency_tracking"],
-		),
-	}
-
-	for player, player_type in player_types.items():
-		if player_type != "minimax":
-			continue
-
-		config = configs[player]
-
-		if config["dependency_tracking"] and not config["transposition_table"]:
-			parser.error(
-				f"{player.name} dependency tracking requires "
-				"the transposition table."
-			)
-
-		if config["transposition_table"] and not config["canonicalization"]:
-			parser.error(
-				f"{player.name} currently requires canonicalization "
-				"to use the transposition table."
-			)
-
-		if config["canonicalization"] and not config["transposition_table"]:
-			parser.error(
-				f"{player.name} canonicalization requires "
-				"the transposition table."
-			)
-
-	if args["games"] > 1 and "human" in player_types.values():
-		parser.error(
-			"--games greater than 1 requires both players "
-			"to be computer-controlled."
-		)
-
-
-def parse_arguments():
-	parser = ArgumentParser(
-		description="Play Connect Four against a human or AI opponent."
-	)
-
-	parser.add_argument(
-		"--red-player",
-		choices=("human", "minimax", "random"),
-		default="human",
-	)
-
-	parser.add_argument(
-		"--yellow-player",
-		choices=("human", "minimax", "random"),
-		default="human",
-	)
-
-	parser.add_argument("--games", type=int, default=1)
-	parser.add_argument("--delay", type=float, default=0.5)
-
-	parser.add_argument(
-		"--quiet",
-		action="store_true",
-		default=False,
-		help="Only print the final board for each game and the match summary.",
-	)
-
-	parser.add_argument("--depth", type=int, default=4)
-	parser.add_argument("--red-depth", type=int, default=None)
-	parser.add_argument("--yellow-depth", type=int, default=None)
-
-	parser.add_argument(
-		"--alpha-beta",
-		action=argparse.BooleanOptionalAction,
-		default=False,
-	)
-	parser.add_argument(
-		"--red-alpha-beta",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-alpha-beta",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-
-	parser.add_argument(
-		"--move-ordering",
-		choices=MOVE_ORDERING_CHOICES,
-		default="none",
-	)
-	parser.add_argument(
-		"--red-move-ordering",
-		choices=MOVE_ORDERING_CHOICES,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-move-ordering",
-		choices=MOVE_ORDERING_CHOICES,
-		default=None,
-	)
-
-	parser.add_argument(
-		"--evaluator",
-		action=argparse.BooleanOptionalAction,
-		default=False,
-	)
-	parser.add_argument(
-		"--red-evaluator",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-evaluator",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-
-	parser.add_argument(
-		"--canonicalization",
-		action=argparse.BooleanOptionalAction,
-		default=False,
-	)
-	parser.add_argument(
-		"--red-canonicalization",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-canonicalization",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-
-	parser.add_argument(
-		"--transposition-table",
-		action=argparse.BooleanOptionalAction,
-		default=False,
-	)
-	parser.add_argument(
-		"--red-transposition-table",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-transposition-table",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-
-	parser.add_argument(
-		"--dependency-tracking",
-		action=argparse.BooleanOptionalAction,
-		default=False,
-	)
-	parser.add_argument(
-		"--red-dependency-tracking",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-	parser.add_argument(
-		"--yellow-dependency-tracking",
-		action=argparse.BooleanOptionalAction,
-		default=None,
-	)
-
-	args = vars(parser.parse_args())
-	validate_arguments(args, parser)
-
-	return args
-
-
 if __name__ == "__main__":
 	main(**parse_arguments())
-
