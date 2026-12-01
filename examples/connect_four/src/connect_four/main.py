@@ -551,7 +551,7 @@ def play_game(
 	if winner is None:
 		print("Game ended in a draw!")
 	else:
-		print(f"{player_names[winner]} wins!")
+		print(f"{player_names[winner]} ({winner.name}) wins!")
 
 	return winner
 
