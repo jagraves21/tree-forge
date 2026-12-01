@@ -116,9 +116,13 @@ class TestGameState:
 
 		assert state.board[1][0] is None
 
+	def test_no_moves_have_been_played_by_default(self) -> None:
+		assert GameState().move_count == 0
+
 	def test_states_with_equal_contents_are_equal(self) -> None:
 		assert GameState() == GameState()
 		assert GameState() != GameState(current_player=Player.O)
+		assert GameState() != GameState(move_count=1)
 
 
 class TestGameStateString:
@@ -133,6 +137,7 @@ class TestGameStateString:
 			"2 │   │   │   │",
 			"  └───┴───┴───┘",
 			"Current player: X",
+			"Moves played: 0",
 		])
 
 	def test_renders_pieces_in_their_cells(self, make_state) -> None:
@@ -153,7 +158,18 @@ class TestGameStateString:
 			"2 │   │   │ O │",
 			"  └───┴───┴───┘",
 			"Current player: O",
+			"Moves played: 3",
 		])
+
+	def test_renders_the_move_count_of_the_state(self) -> None:
+		state = GameState(move_count=7)
+
+		assert str(state).endswith("Moves played: 7")
+
+	def test_the_move_count_follows_the_player_line(self) -> None:
+		lines = str(GameState()).splitlines()
+
+		assert lines[-2:] == ["Current player: X", "Moves played: 0"]
 
 
 class TestUndoData:
@@ -163,15 +179,17 @@ class TestUndoData:
 			column=2,
 			player=Player.X,
 			previous_player=Player.O,
+			previous_move_count=4,
 		)
 
 		assert undo.row == 1
 		assert undo.column == 2
 		assert undo.player is Player.X
 		assert undo.previous_player is Player.O
+		assert undo.previous_move_count == 4
 
 	def test_is_immutable(self) -> None:
-		undo = UndoData(0, 0, Player.X, Player.X)
+		undo = UndoData(0, 0, Player.X, Player.X, 0)
 
 		with pytest.raises(AttributeError):
 			undo.row = 1
@@ -329,7 +347,28 @@ class TestMakeMove:
 			column=1,
 			player=Player.X,
 			previous_player=Player.X,
+			previous_move_count=0,
 		)
+
+	def test_undo_data_records_the_previous_move_count(
+		self,
+		game: TicTacToeGame,
+	) -> None:
+		state = game.initial_state()
+		play(game, state, [(0, 0), (1, 1)])
+
+		undo = game.make_move(state, Move(2, 2))
+
+		assert undo.previous_move_count == 2
+
+	def test_counts_every_move(self, game: TicTacToeGame) -> None:
+		state = game.initial_state()
+
+		game.make_move(state, Move(0, 0))
+		assert state.move_count == 1
+
+		game.make_move(state, Move(1, 1))
+		assert state.move_count == 2
 
 	def test_undo_data_records_the_mover_for_the_second_player(
 		self,
@@ -369,6 +408,7 @@ class TestMakeMove:
 		before = GameState(
 			board=[row.copy() for row in state.board],
 			current_player=state.current_player,
+			move_count=state.move_count,
 		)
 
 		with pytest.raises(ValueError):
@@ -408,6 +448,19 @@ class TestUnmakeMove:
 		assert state.current_player is Player.O
 		assert state.board[0][0] is Player.X
 		assert state.board[1][1] is None
+
+	def test_restores_the_move_count(self, game: TicTacToeGame) -> None:
+		state = game.initial_state()
+		play(game, state, [(0, 0), (1, 1)])
+		move = Move(2, 2)
+
+		undo = game.make_move(state, move)
+
+		assert state.move_count == 3
+
+		game.unmake_move(state, move, undo)
+
+		assert state.move_count == 2
 
 	def test_restores_a_sequence_of_moves_in_reverse_order(
 		self,
@@ -453,10 +506,13 @@ class TestUnmakeMove:
 				move = rng.choice(game.legal_moves(state))
 				history.append((move, game.make_move(state, move)))
 
+			assert state.move_count == len(history)
+
 			for move, undo in reversed(history):
 				game.unmake_move(state, move, undo)
 
 			assert state == GameState()
+			assert state.move_count == 0
 
 	def test_rejects_a_move_that_does_not_match_the_undo_data(
 		self,
