@@ -41,6 +41,7 @@ class GameState:
 		]
 	)
 	current_player: Player = Player.X
+	move_count: int = 0
 
 	def __str__(self) -> str:
 		"""Return a human-readable representation of the board."""
@@ -74,6 +75,7 @@ class GameState:
 			self.current_player.name,
 		)
 		lines.append(f"Current player: {current_player}")
+		lines.append(f"Moves played: {self.move_count}")
 
 		return "\n".join(lines)
 
@@ -86,6 +88,7 @@ class UndoData:
 	column: int
 	player: Player
 	previous_player: Player
+	previous_move_count: int
 
 
 class TicTacToeGame(
@@ -129,10 +132,12 @@ class TicTacToeGame(
 			column=move.column,
 			player=player,
 			previous_player=player,
+			previous_move_count=state.move_count,
 		)
 
 		state.board[move.row][move.column] = player
 		state.current_player = player.opponent
+		state.move_count += 1
 
 		return undo_data
 
@@ -157,6 +162,7 @@ class TicTacToeGame(
 
 		state.board[move.row][move.column] = None
 		state.current_player = undo_data.previous_player
+		state.move_count = undo_data.previous_move_count
 
 	def is_terminal(self, state: GameState) -> bool:
 		"""Return whether the game has ended."""
