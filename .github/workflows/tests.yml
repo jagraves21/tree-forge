@@ -10,10 +10,49 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      examples: ${{ steps.filter.outputs.examples }}
+      examples_files: ${{ steps.filter.outputs.examples_files }}
+
+    steps:
+      - name: Check Out Repository
+        uses: actions/checkout@v6
+
+      - name: Check for Code Changes
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          list-files: json
+          filters: |
+            # The package, shared test setup and CI: every test depends
+            # on these, so any change runs the whole suite.
+            core:
+              - "src/**"
+              - "tests/*.py"
+              - "tests/tree_forge/**"
+              - "tests/examples/*.py"
+              - "pyproject.toml"
+              - ".github/workflows/**"
+            # The example games. Each game's tests are all in
+            # tests/examples/<game>/, so a change runs just that folder.
+            examples:
+              - "examples/**"
+              - "tests/examples/**"
+
+  # Skipped when no code changed; a skipped job counts as passing.
   unit-tests:
     name: Pytest
+    needs: changes
+    if: >-
+      needs.changes.outputs.core == 'true'
+      || needs.changes.outputs.examples == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -31,5 +70,45 @@ jobs:
           pip install -e ".[test]"
 
       - name: Run Unit Tests
-        run: pytest
+        env:
+          EVENT: ${{ github.event_name }}
+          CORE: ${{ needs.changes.outputs.core }}
+          EXAMPLE_FILES: ${{ needs.changes.outputs.examples_files }}
+        run: |
+          # Pushes to main run everything, so main is always checked
+          # as a whole after a merge.
+          if [ "$EVENT" = "push" ] || [ "$CORE" = "true" ]; then
+            pytest
+            exit
+          fi
 
+          # Only example games changed. Changed paths look like
+          # examples/<game>/... or tests/examples/<game>/...; run the
+          # test folder of each game they belong to.
+          games=$(
+            echo "$EXAMPLE_FILES" | jq -r '.[]' | while read -r file; do
+              case "$file" in
+                examples/*)       rest="${file#examples/}" ;;
+                tests/examples/*) rest="${file#tests/examples/}" ;;
+                *)                continue ;;
+              esac
+              echo "${rest%%/*}"
+            done | sort -u
+          )
+
+          paths=()
+
+          for game in $games; do
+            # Skips files directly in examples/ (a README, say) and
+            # games that were deleted.
+            if [ -d "tests/examples/$game" ]; then
+              paths+=("tests/examples/$game")
+            fi
+          done
+
+          if [ "${#paths[@]}" -eq 0 ]; then
+            echo "No example tests are affected."
+            exit 0
+          fi
+
+          pytest "${paths[@]}"
