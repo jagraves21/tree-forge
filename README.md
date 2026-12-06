@@ -288,6 +288,11 @@ Run the test suite with:
 pytest
 ```
 
+Tests mirror the source tree:
+
+- `tests/tree_forge/` tests the package in `src/tree_forge/`, one test file per source file.
+- `tests/examples/<game>/` holds every test for that example game: one test file per source file in `examples/<game>/src/<game>/`, plus `test_minimax*.py` files that check the search playing that game.
+
 ## Development Philosophy
 
 Development priorities:
